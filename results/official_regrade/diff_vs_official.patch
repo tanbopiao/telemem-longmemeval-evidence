@@ -1,0 +1,10 @@
+14a15
+>     'glm-4-flash': ('glm-4-flash', 'custom'),
+62c63,67
+<     if metric_model_source == 'openai':
+---
+>     if metric_model_short == 'glm-4-flash':
+>         openai_api_key = os.getenv('OPENAI_API_KEY')
+>         openai_api_base = os.getenv('OFFICIAL_METRIC_BASE_URL')
+>         metric_model = metric_model_short
+>     elif metric_model_source == 'openai':

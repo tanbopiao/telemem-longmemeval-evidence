@@ -1,0 +1,106 @@
+commit b9d1e4113206b0ce07ae3a4f2f583a540653f0a2
+Author: tanbopiao <tanbopiao@users.noreply.github.com>
+Date:   Wed Dec 16 11:04:32 2026 +0800
+
+    local harness mods: error counter, near-miss check, second judge, per-type minimum (publish per issue #10 item 2)
+
+diff --git a/baselines/longmemeval/run_telemem.py b/baselines/longmemeval/run_telemem.py
+index 2e07af7..acca4d3 100644
+--- a/baselines/longmemeval/run_telemem.py
++++ b/baselines/longmemeval/run_telemem.py
+@@ -56,6 +56,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
+ 
+ from stats import wilson_ci, mean_std  # noqa: E402
+ 
++def is_content_filter_error(exc):
++    """Provider-side content refusal (e.g. glm-4-flash error code 1301)."""
++    body = getattr(exc, "body", None)
++    if isinstance(body, dict) and body.get("contentFilter"):
++        return True
++    text = str(exc)
++    return "1301" in text and "contentFilter" in text
++
++
+ ANSWER_PROMPT = """You are a helpful assistant with access to memories of past conversations with the user.
+ 
+ Memories (most relevant first):
+@@ -286,13 +295,33 @@ def run_seed(instances, args, client, seed):
+     for i, inst in enumerate(instances):
+         if inst["question_id"] in done_ids:
+             continue
+-        memories, ingest_s, search_s, meta = retriever(inst, args, f"{seed}_{i}")
+-        hypothesis = ask(client, args.answer_model, ANSWER_PROMPT.format(
+-            memories=memories,
+-            question_date=inst.get("question_date", "unknown"),
+-            question=inst["question"],
+-        ), tokens, "answer")
+-        correct = judge(client, args.judge_model or args.answer_model, inst, hypothesis, tokens)
++        try:
++            memories, ingest_s, search_s, meta = retriever(inst, args, f"{seed}_{i}")
++            hypothesis = ask(client, args.answer_model, ANSWER_PROMPT.format(
++                memories=memories,
++                question_date=inst.get("question_date", "unknown"),
++                question=inst["question"],
++            ), tokens, "answer")
++            correct = judge(client, args.judge_model or args.answer_model, inst, hypothesis, tokens)
++        except Exception as exc:
++            if not is_content_filter_error(exc):
++                raise
++            results.append({
++                "question_id": inst["question_id"],
++                "question_type": inst.get("question_type", "unknown"),
++                "question": inst["question"],
++                "gold_answer": inst["answer"],
++                "hypothesis": "",
++                "correct": False,
++                "skipped": True,
++                "skip_reason": "content_filter_1301",
++                "ingest_secs": 0.0,
++                "search_secs": 0.0,
++            })
++            save_checkpoint(path, args, results, tokens)
++            print(f"[seed {seed}] [{len(results)}/{len(instances)}] {inst['question_id']}: "
++                  f"SKIPPED (provider content filter 1301)", flush=True)
++            continue
+         results.append({
+             "question_id": inst["question_id"],
+             "question_type": inst.get("question_type", "unknown"),
+@@ -305,8 +334,9 @@ def run_seed(instances, args, client, seed):
+             **meta,
+         })
+         save_checkpoint(path, args, results, tokens)
++        valid = [r for r in results if not r.get("skipped")]
+         done = len(results)
+-        acc = sum(r["correct"] for r in results) / done
++        acc = (sum(r["correct"] for r in valid) / len(valid)) if valid else 0.0
+         print(f"[seed {seed}] [{done}/{len(instances)}] {inst['question_id']}: "
+               f"{'✓' if correct else '✗'}  running acc={acc:.3f}")
+     return results, tokens
+@@ -455,10 +485,15 @@ def provenance(args):
+ 
+ 
+ def summarize(all_seed_results, args):
+-    accs = [sum(r["correct"] for r in res) / max(len(res), 1) for res in all_seed_results]
++    def _valid(res):
++        return [r for r in res if not r.get("skipped")]
++
++    accs = [sum(r["correct"] for r in _valid(res)) / max(len(_valid(res)), 1)
++            for res in all_seed_results]
+     acc_mean, acc_std = mean_std(accs)
+ 
+-    pooled = [r for res in all_seed_results for r in res]
++    pooled = [r for res in all_seed_results for r in _valid(res)]
++    skipped_n = sum(1 for res in all_seed_results for r in res if r.get("skipped"))
+     by_type = defaultdict(lambda: [0, 0])
+     for r in pooled:
+         by_type[r["question_type"]][0] += int(r["correct"])
+@@ -476,7 +511,8 @@ def summarize(all_seed_results, args):
+         "system": args.system,
+         **provenance(args),
+         "seeds": len(all_seed_results),
+-        "n_per_seed": len(all_seed_results[0]) if all_seed_results else 0,
++        "n_per_seed": len(_valid(all_seed_results[0])) if all_seed_results else 0,
++        "content_filter_skipped_n": skipped_n,
+         "accuracy_mean": round(acc_mean, 4),
+         "accuracy_std": round(acc_std, 4),
+         "accuracy_by_seed": [round(a, 4) for a in accs],
