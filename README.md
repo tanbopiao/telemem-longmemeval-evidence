@@ -99,3 +99,12 @@ mods/run_telemem_mods.patch              local harness mods (issue #10 item 2)
 
 Single-seed numbers are preliminary per the charter; remaining seeds are running and
 the final version will report the 5-seed mean ± std with Wilson 95% intervals.
+
+## Agent 一键接入
+
+```bash
+# 证据归档仓：按目录查阅评测运行记录与产物；证据与上游 issue #10 对应
+```
+
+- 自装手册：[docs/agent-setup.md](docs/agent-setup.md)
+- 技能卡：[SKILL.md](SKILL.md)
